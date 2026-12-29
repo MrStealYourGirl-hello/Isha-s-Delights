@@ -6,6 +6,7 @@ import Footer from "@/components/Footer";
 import { Geist } from "next/font/google";
 import { cn } from "@/lib/utils";
 import AuthProvider from "@/components/AuthProvider";
+import { ClerkProvider } from "@clerk/nextjs";
 
 const geist = Geist({subsets:['latin'],variable:'--font-sans'});
 
@@ -22,13 +23,15 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning className={cn("font-sans", geist.variable)}>
       <body className="flex min-h-screen flex-col">
-        <Providers>
+        <ClerkProvider>
           <AuthProvider>
-          <Navbar  />
-          <div className="flex-1">{children}</div>
-          <Footer />
+            <Providers>
+              <Navbar />
+              <div className="flex-1">{children}</div>
+              <Footer />
+            </Providers>
           </AuthProvider>
-        </Providers>
+        </ClerkProvider>
       </body>
     </html>
   );

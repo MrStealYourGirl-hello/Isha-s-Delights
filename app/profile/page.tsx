@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useClerk } from "@clerk/nextjs";
 import { useApp, type Account } from "@/components/Providers";
 import { useAuth } from "@/components/AuthProvider";
 
@@ -9,18 +10,13 @@ const input =
     "w-full rounded-md border border-gray-300 bg-white p-2.5 text-sm text-gray-900 placeholder-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-200";
 
 function ProfileForms({ account }: { account: Account }) {
-    const { updateProfile, changePassword } = useApp();
+    const { updateProfile } = useApp();
+    const { openUserProfile } = useClerk();
     const [name, setName] = useState(account.name);
     const [phone, setPhone] = useState(account.phone ?? "");
     const [address, setAddress] = useState(account.address ?? "");
     const [profileError, setProfileError] = useState("");
     const [profileSaved, setProfileSaved] = useState(false);
-
-    const [currentPwd, setCurrentPwd] = useState("");
-    const [newPwd, setNewPwd] = useState("");
-    const [confirmPwd, setConfirmPwd] = useState("");
-    const [pwdError, setPwdError] = useState("");
-    const [pwdSaved, setPwdSaved] = useState(false);
 
     const handleProfileSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -32,25 +28,6 @@ function ProfileForms({ account }: { account: Account }) {
         }
         setProfileError("");
         setProfileSaved(true);
-    };
-
-    const handlePasswordSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
-        setPwdSaved(false);
-        if (newPwd !== confirmPwd) {
-            setPwdError("New passwords don't match.");
-            return;
-        }
-        const err = await changePassword(currentPwd, newPwd);
-        if (err) {
-            setPwdError(err);
-            return;
-        }
-        setPwdError("");
-        setPwdSaved(true);
-        setCurrentPwd("");
-        setNewPwd("");
-        setConfirmPwd("");
     };
 
     return (
@@ -122,63 +99,19 @@ function ProfileForms({ account }: { account: Account }) {
                 </button>
             </form>
 
-            <form
-                onSubmit={handlePasswordSubmit}
-                className="rounded-xl border bg-white p-6 shadow-sm"
-            >
-                <h2 className="text-lg font-semibold">Change Password</h2>
-                <div className="mt-4 grid gap-4">
-                    <div>
-                        <label className="mb-1 block text-sm font-medium">
-                            Current password
-                        </label>
-                        <input
-                            type="password"
-                            value={currentPwd}
-                            onChange={(e) => setCurrentPwd(e.target.value)}
-                            className={input}
-                        />
-                    </div>
-                    <div>
-                        <label className="mb-1 block text-sm font-medium">
-                            New password
-                        </label>
-                        <input
-                            type="password"
-                            value={newPwd}
-                            onChange={(e) => setNewPwd(e.target.value)}
-                            placeholder="At least 6 characters"
-                            className={input}
-                        />
-                    </div>
-                    <div>
-                        <label className="mb-1 block text-sm font-medium">
-                            Confirm new password
-                        </label>
-                        <input
-                            type="password"
-                            value={confirmPwd}
-                            onChange={(e) => setConfirmPwd(e.target.value)}
-                            className={input}
-                        />
-                    </div>
-                </div>
-
-                {pwdError && (
-                    <p className="mt-3 rounded-md bg-red-50 p-2 text-sm text-red-600">
-                        {pwdError}
-                    </p>
-                )}
-                {pwdSaved && (
-                    <p className="mt-3 rounded-md bg-green-50 p-2 text-sm text-green-700">
-                        ✅ Password changed successfully.
-                    </p>
-                )}
-
-                <button className="mt-4 rounded-md border border-orange-600 px-5 py-2.5 text-sm font-medium text-orange-600 hover:bg-orange-50">
-                    Update password
+            <div className="rounded-xl border bg-white p-6 shadow-sm">
+                <h2 className="text-lg font-semibold">Password & Security</h2>
+                <p className="mt-1 text-sm text-gray-600">
+                    Manage your password, connected emails, and two-factor authentication through Clerk.
+                </p>
+                <button
+                    type="button"
+                    onClick={() => openUserProfile()}
+                    className="mt-4 rounded-md border border-orange-600 px-5 py-2.5 text-sm font-medium text-orange-600 hover:bg-orange-50"
+                >
+                    Open security settings
                 </button>
-            </form>
+            </div>
         </div>
     );
 }
@@ -194,7 +127,13 @@ export default function ProfilePage() {
     const account: Account | null =
         currentAccount ??
         (profile
-            ? { name: profile.name, email: profile.email, password: "" }
+            ? {
+                  name: profile.name,
+                  email: profile.email,
+                  password: "",
+                  phone: profile.phone,
+                  address: profile.address,
+              }
             : null);
 
     if (!user || !account) {

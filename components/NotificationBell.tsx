@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useApp } from "./Providers";
-import { useAuth } from "./AuthProvider";
+import { ADMIN_EMAIL, useAuth } from "./AuthProvider";
 
 export default function NotificationBell() {
     const {
@@ -16,7 +16,9 @@ export default function NotificationBell() {
     const [open, setOpen] = useState(false);
 
     const mine = notifications.filter(
-        (n) => n.to === user || (isAdmin && n.to === "admin@catering.com")
+        (n) =>
+            n.to === user ||
+            (isAdmin && (n.to === ADMIN_EMAIL || n.to === "admin@catering.com"))
     );
     const unread = mine.filter((n) => !n.read).length;
     const hasRead = mine.some((n) => n.read);

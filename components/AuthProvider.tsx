@@ -1,28 +1,40 @@
 "use client";
 
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { Session } from "@supabase/supabase-js";
-import { createClient } from "@/lib/client";
-import { useApp } from "./Providers";
+import { createContext, useContext, useEffect, useState } from "react";
+import { useClerk, useSession, useUser } from "@clerk/nextjs";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-type Profile = {
+export const ADMIN_EMAIL = "zayyadmustapha3@gmail.com";
+
+export type Profile = {
     id: string;
     name: string;
     email: string;
     role: "customer" | "admin";
+    phone?: string;
+    address?: string;
 };
 
+type TokenGetter = () => Promise<string | null>;
+let activeTokenGetter: TokenGetter = async () => null;
+
+const clerkSupabase = createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+    {
+        accessToken: async () => activeTokenGetter(),
+    }
+);
+
 type AuthState = {
+    userId: string | null;
+    email: string | null;
     profile: Profile | null;
     isAdmin: boolean;
     loading: boolean;
-    login: (email: string, password: string) => Promise<string | null>;
-    register: (
-        name: string,
-        email: string,
-        password: string
-    ) => Promise<{ error: string | null; needsConfirmation: boolean }>;
+    supabase: SupabaseClient;
     logout: () => Promise<void>;
+    refreshProfile: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -38,108 +50,107 @@ export default function AuthProvider({
 }: {
     children: React.ReactNode;
 }) {
-    const supabase = useMemo(() => createClient(), []);
-    const app = useApp();
+    const { signOut } = useClerk();
+    const { session } = useSession();
+    const { isLoaded, isSignedIn, user } = useUser();
 
     const [profile, setProfile] = useState<Profile | null>(null);
-    const [loading, setLoading] = useState(true);
+    const [loadedFor, setLoadedFor] = useState<string | null>(null);
 
-    const setUserRef = useRef(app.setSessionUser);
-    useEffect(() => {
-        setUserRef.current = app.setSessionUser;
-    });
+    const userId = isSignedIn ? (user?.id ?? null) : null;
+    const email = isSignedIn
+        ? (user?.primaryEmailAddress?.emailAddress?.toLowerCase() ?? null)
+        : null;
+    const name = user?.fullName ?? user?.firstName ?? "";
 
     useEffect(() => {
+        activeTokenGetter = async () => (await session?.getToken()) ?? null;
+    }, [session]);
+
+    const loadProfile = async (uid: string, userEmail: string, userName: string) => {
+        const { error: rpcError } = await clerkSupabase.rpc("ensure_profile", {
+            p_name: userName,
+            p_email: userEmail,
+        });
+        if (rpcError) {
+            console.warn("ensure_profile:", rpcError.message);
+        }
+
+        const { data, error } = await clerkSupabase
+            .from("profiles")
+            .select("id, name, email, role, phone, address")
+            .eq("id", uid)
+            .maybeSingle();
+
+        if (error) {
+            console.warn("profiles load:", error.message);
+            return null;
+        }
+        return (data as Profile | null) ?? null;
+    };
+
+    useEffect(() => {
+        if (!isLoaded || !isSignedIn || !userId || !session) return;
         let cancelled = false;
-        let latestReq = 0;
+        activeTokenGetter = async () => (await session.getToken()) ?? null;
 
-        const syncSession = async (session: Session | null) => {
-            const reqId = ++latestReq;
-            const userId = session?.user.id ?? null;
-            const userEmail = session?.user.email?.toLowerCase() ?? null;
-            setUserRef.current(userEmail);
-
-            if (!userId) {
-                if (!cancelled && reqId === latestReq) {
-                    setProfile(null);
-                    setLoading(false);
-                }
-                return;
+        (async () => {
+            const loaded = await loadProfile(userId, email ?? "", name);
+            if (!cancelled) {
+                setProfile(loaded);
+                setLoadedFor(userId);
             }
-
-            const { data, error } = await supabase
-                .from("profile")
-                .select("id, name, email, role")
-                .eq("id", userId)
-                .maybeSingle();
-
-            if (cancelled || reqId !== latestReq) return;
-            if (error) {
-                console.error("Failed to load profile:", error.message);
-                setLoading(false);
-                return;
-            }
-            setProfile((data as Profile) ?? null);
-            setLoading(false);
-        };
-
-        supabase.auth.getSession().then(({ data }) => {
-            syncSession(data.session);
-        });
-
-        const { data } = supabase.auth.onAuthStateChange((event, session) => {
-            if (event === "TOKEN_REFRESHED" && !session) return;
-            syncSession(session);
-        });
+        })();
 
         return () => {
             cancelled = true;
-            data.subscription.unsubscribe();
         };
-    }, [supabase]);
+    }, [isLoaded, isSignedIn, userId, email, name, session]);
 
-    const login = async (email: string, password: string) => {
-        const { error } = await supabase.auth.signInWithPassword({
-            email: email.trim(),
-            password,
-        });
-        if (!error) return null;
-        const msg = error.message.toLowerCase();
-        if (msg.includes("email not confirmed"))
-            return "Please confirm your email first. Check your inbox.";
-        if (msg.includes("invalid login")) return "Incorrect email or password.";
-        return error.message;
-    };
+    const activeProfile: Profile | null =
+        isSignedIn && userId
+            ? profile?.id === userId
+                ? profile
+                : {
+                      id: userId,
+                      name: name || (email ? email.split("@")[0] : "User"),
+                      email: email ?? "",
+                      role: email === ADMIN_EMAIL ? "admin" : "customer",
+                  }
+            : null;
 
-    const register = async (name: string, email: string, password: string) => {
-        const { data, error } = await supabase.auth.signUp({
-            email: email.trim(),
-            password,
-            options: { data: { name: name.trim() } },
-        });
-        if (error) return { error: error.message, needsConfirmation: false };
-        if (data.user && data.user.identities && data.user.identities.length === 0)
-            return {
-                error: "An account with this email already exists.",
-                needsConfirmation: false,
-            };
-        return { error: null, needsConfirmation: !data.session };
+    const isAdmin =
+        activeProfile?.role === "admin" ||
+        (Boolean(email) && email === ADMIN_EMAIL);
+
+    const loading = !isLoaded || (Boolean(isSignedIn && userId) && loadedFor !== userId);
+
+    const refreshProfile = async () => {
+        if (!isSignedIn || !userId) return;
+        const loaded = await loadProfile(userId, email ?? "", name);
+        if (loaded) setProfile(loaded);
     };
 
     const logout = async () => {
-        await supabase.auth.signOut();
-        app.logout();
+        setProfile(null);
+        setLoadedFor(null);
+        try {
+            localStorage.removeItem("catering-app");
+        } catch {}
+        await signOut({ redirectUrl: "/" });
     };
 
     return (
         <AuthContext.Provider
             value={{
-                profile,
-                isAdmin: profile?.role === "admin",
+                userId,
+                email,
+                profile: activeProfile,
+                isAdmin,
                 loading,
-                login,
-                register,
+                supabase: clerkSupabase,
                 logout,
+                refreshProfile,
             }}
         >
             {children}

@@ -5,13 +5,12 @@ import {
     useCallback,
     useContext,
     useEffect,
-    useMemo,
     useRef,
     useState,
     useSyncExternalStore,
 } from "react";
 import { stock as initialStock, type Item } from "@/data/stock";
-import { createClient } from "@/lib/client";
+import { useAuth } from "./AuthProvider";
 
 export type CartLine = { item: Item; qty: number };
 export type OrderStatus = "Pending" | "Confirmed" | "Preparing" | "Delivered" | "Cancelled";
@@ -68,8 +67,6 @@ export type AppNotification = {
 };
 
 export const orderRef = (id: number) => `ORD-${String(id).slice(-6)}`;
-
-const ADMIN_EMAIL = "admin@catering.com";
 
 export type Account = {
     name: string;
@@ -294,8 +291,16 @@ export function useApp() {
 }
 
 export default function Providers({ children }: { children: React.ReactNode }) {
-    const supabase = useMemo(() => createClient(), []);
-    const { user, stock, cart, orders, accounts, notifications } = useSyncExternalStore(
+    const {
+        userId,
+        email: authEmail,
+        profile: authProfile,
+        isAdmin,
+        loading: authLoading,
+        supabase,
+        refreshProfile,
+    } = useAuth();
+    const { stock, cart, orders, accounts, notifications } = useSyncExternalStore(
         subscribe,
         getSnapshot,
         getServerSnapshot
@@ -309,10 +314,18 @@ export default function Providers({ children }: { children: React.ReactNode }) {
         toastTimer.current = setTimeout(() => setToast(null), 2500);
     }, []);
 
-    const isAdmin = user === ADMIN_EMAIL;
-    const currentAccount = user
-        ? accounts.find((a) => a.email === user) ?? null
-        : null;
+    const user = authEmail;
+    const currentAccount: Account | null = authProfile
+        ? {
+              name: authProfile.name,
+              email: authProfile.email,
+              password: "",
+              phone: authProfile.phone ?? "",
+              address: authProfile.address ?? "",
+          }
+        : user
+          ? accounts.find((a) => a.email === user) ?? null
+          : null;
 
     const refreshData = useCallback(async () => {
         const { data: stockData, error: stockErr } = await supabase
@@ -337,44 +350,25 @@ export default function Providers({ children }: { children: React.ReactNode }) {
             }));
         }
 
-        const { data: authData } = await supabase.auth.getUser();
-        const authUser = authData.user;
-        if (!authUser) {
-            updateStore((prev) => ({ ...prev, orders: [], notifications: [] }));
+        if (!userId || authLoading) {
+            if (!userId) {
+                updateStore((prev) => ({ ...prev, orders: [], notifications: [] }));
+            }
             return;
         }
 
-        const [{ data: profileData }, { data: ordersData }, { data: notesData }] =
-            await Promise.all([
-                supabase
-                    .from("profile")
-                    .select("name, email, phone, address")
-                    .eq("id", authUser.id)
-                    .maybeSingle(),
-                supabase
-                    .from("orders")
-                    .select("*, order_items(*)")
-                    .order("created_at", { ascending: false }),
-                supabase
-                    .from("notifications")
-                    .select("id, recipient_email, message, read, created_at")
-                    .order("created_at", { ascending: false }),
-            ]);
+        const [{ data: ordersData }, { data: notesData }] = await Promise.all([
+            supabase
+                .from("orders")
+                .select("*, order_items(*)")
+                .order("created_at", { ascending: false }),
+            supabase
+                .from("notifications")
+                .select("id, recipient_email, message, read, created_at")
+                .order("created_at", { ascending: false }),
+        ]);
 
         updateStore((prev) => {
-            const nextAccounts = profileData
-                ? [
-                      ...prev.accounts.filter((a) => a.email !== profileData.email),
-                      {
-                          name: profileData.name,
-                          email: profileData.email,
-                          password: "",
-                          phone: profileData.phone ?? "",
-                          address: profileData.address ?? "",
-                      },
-                  ]
-                : prev.accounts;
-
             const nextOrders = ordersData
                 ? (ordersData as DbOrderRow[]).map((r) => mapOrderRow(r, nextStock))
                 : prev.orders;
@@ -391,46 +385,43 @@ export default function Providers({ children }: { children: React.ReactNode }) {
 
             return {
                 ...prev,
-                accounts: nextAccounts,
                 orders: nextOrders,
                 notifications: nextNotes,
             };
         });
-    }, [supabase]);
+    }, [supabase, userId, authLoading]);
 
     useEffect(() => {
         refreshData();
-    }, [refreshData, user]);
+    }, [refreshData]);
 
-    const login = () => "Use Supabase login.";
-    const register = () => "Use Supabase signup.";
+    const login = () => "Use Clerk login.";
+    const register = () => "Use Clerk signup.";
 
     const updateProfile = async (data: {
         name: string;
         phone: string;
         address: string;
     }): Promise<string | null> => {
-        if (!user) return "You must be logged in.";
+        if (!user || !userId) return "You must be logged in.";
         if (data.name.trim().length < 2) return "Enter your name.";
 
-        const { data: authData } = await supabase.auth.getUser();
-        if (authData.user) {
-            const { error } = await supabase
-                .from("profile")
-                .update({
-                    name: data.name.trim(),
-                    phone: data.phone.trim(),
-                    address: data.address.trim(),
-                })
-                .eq("id", authData.user.id);
-            if (error) return error.message;
-        }
+        const { error } = await supabase
+            .from("profiles")
+            .update({
+                name: data.name.trim(),
+                phone: data.phone.trim(),
+                address: data.address.trim(),
+            })
+            .eq("id", userId);
+        if (error) return error.message;
 
+        await refreshProfile();
         updateStore((prev) => {
-            const exists = prev.accounts.some((a) => a.email === prev.user);
+            const exists = prev.accounts.some((a) => a.email === user);
             const nextAccounts = exists
                 ? prev.accounts.map((a) =>
-                      a.email === prev.user
+                      a.email === user
                           ? {
                                 ...a,
                                 name: data.name.trim(),
@@ -443,7 +434,7 @@ export default function Providers({ children }: { children: React.ReactNode }) {
                       ...prev.accounts,
                       {
                           name: data.name.trim(),
-                          email: prev.user!,
+                          email: user,
                           password: "",
                           phone: data.phone.trim(),
                           address: data.address.trim(),
@@ -455,28 +446,8 @@ export default function Providers({ children }: { children: React.ReactNode }) {
         return null;
     };
 
-    const changePassword = async (
-        currentPassword: string,
-        newPassword: string
-    ): Promise<string | null> => {
-        if (!user) return "You must be logged in.";
-        if (!currentPassword) return "Enter your current password.";
-        if (newPassword.length < 6)
-            return "New password must be at least 6 characters.";
-
-        const { error: checkErr } = await supabase.auth.signInWithPassword({
-            email: user,
-            password: currentPassword,
-        });
-        if (checkErr) return "Current password is incorrect.";
-
-        const { error } = await supabase.auth.updateUser({
-            password: newPassword,
-        });
-        if (error) return error.message;
-
-        notify("Password updated");
-        return null;
+    const changePassword = async (): Promise<string | null> => {
+        return "Manage your password in Clerk Account Security below.";
     };
 
     const logout = () => {
@@ -487,7 +458,7 @@ export default function Providers({ children }: { children: React.ReactNode }) {
             orders: [],
             notifications: [],
         }));
-        notify("Thanks for Visiting Catering Service. See you soon!");
+        notify("Thanks for Visiting Isha's Delights. See you soon!");
     };
 
     const addStock = async (data: Omit<Item, "id">): Promise<string | null> => {
@@ -694,7 +665,7 @@ export default function Providers({ children }: { children: React.ReactNode }) {
         const total = current.cart.reduce((sum, l) => sum + l.item.price * l.qty, 0);
         const order: Order = {
             id: createdId,
-            customer: current.user ?? "unknown",
+            customer: user ?? "unknown",
             seen: false,
             status: "Pending",
             paymentStatus,
